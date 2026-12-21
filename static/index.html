@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lanewatch</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#" id="home" aria-label="Lanewatch, start again">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="6"/><path d="M11 6v20M21 6v5m0 5v4m0 4v2"/></svg>
+    <span>Lanewatch</span>
+  </a>
+  <nav class="top-actions">
+    <button class="link" id="privacy-open" type="button">Privacy</button>
+    <button class="btn ghost hidden" id="new-video" type="button">New video</button>
+  </nav>
+</header>
+
+<main>
+  <!-- Start -->
+  <section class="view" id="v-start">
+    <div class="drop" id="drop">
+      <input type="file" id="file" accept="video/mp4,video/quicktime,video/webm,video/x-msvideo,video/x-matroska,.mp4,.mov,.m4v,.webm,.avi,.mkv" hidden>
+      <svg class="drop-art" viewBox="0 0 120 80" aria-hidden="true">
+        <path class="road" d="M38 0h44l26 80H12z"/>
+        <path class="dash" d="M60 4v10m0 10v12m0 12v13m0 12v7"/>
+        <path class="count" d="M20 58h80"/>
+      </svg>
+      <h1>Drop a traffic video here</h1>
+      <p class="drop-sub">A fixed camera works best. Up to 3 minutes, 300 MB.</p>
+      <div class="drop-buttons">
+        <button class="btn primary" id="choose" type="button">Choose a video</button>
+        <button class="btn ghost" id="sample" type="button">Try the sample clip</button>
+      </div>
+      <div class="upload hidden" id="upload">
+        <div class="bar"><i id="upload-bar"></i></div>
+        <span id="upload-text">Uploading…</span>
+      </div>
+      <p class="error hidden" id="start-error" role="alert"></p>
+    </div>
+  </section>
+
+  <!-- Setup -->
+  <section class="view hidden" id="v-setup">
+    <div class="setup">
+      <div class="stage-wrap">
+        <div class="tools" role="toolbar" aria-label="Drawing">
+          <button class="chip on" data-mode="line" type="button">Counting line</button>
+          <button class="chip" data-mode="zone" type="button" id="add-zone">Add a zone</button>
+          <button class="chip hidden" id="finish-zone" type="button">Finish zone</button>
+          <button class="chip hidden" id="cancel-zone" type="button">Cancel</button>
+        </div>
+        <div class="stage" id="stage">
+          <img id="frame" alt="First frame of the video">
+          <svg id="draw" preserveAspectRatio="none"></svg>
+        </div>
+        <p class="hint" id="hint">Drag the ends of the yellow line to where vehicles cross the road.</p>
+      </div>
+
+      <aside class="panel">
+        <h2 id="video-name">Your video</h2>
+        <p class="meta" id="video-meta"></p>
+
+        <fieldset>
+          <legend>Directions</legend>
+          <label class="dir"><span class="arrow a" aria-hidden="true">A</span><input id="dir-a" maxlength="40" aria-label="Name of direction A"></label>
+          <label class="dir"><span class="arrow b" aria-hidden="true">B</span><input id="dir-b" maxlength="40" aria-label="Name of direction B"></label>
+          <button class="link small" id="swap" type="button">Swap directions</button>
+        </fieldset>
+
+        <fieldset>
+          <legend>Zones</legend>
+          <ul class="zones" id="zones"></ul>
+          <p class="empty-note hidden" id="no-zones">No zones. Add one to measure how busy a stretch of road is.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Detail</legend>
+          <div class="seg" role="radiogroup" aria-label="Frames checked per second">
+            <label><input type="radio" name="fps" value="5" checked><span>Quick</span></label>
+            <label><input type="radio" name="fps" value="10"><span>Thorough</span></label>
+          </div>
+          <label class="row">Chart steps
+            <select id="window">
+              <option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option>
+              <option value="30">30 seconds</option><option value="60">1 minute</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="tiled"> Look harder for small, distant vehicles</label>
+        </fieldset>
+
+        <button class="btn primary wide" id="run" type="button">Count vehicles</button>
+        <p class="meta center" id="estimate"></p>
+        <p class="error hidden" id="setup-error" role="alert"></p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- Running -->
+  <section class="view hidden" id="v-run">
+    <div class="running">
+      <div class="run-stage">
+        <img id="run-frame" alt="">
+        <div class="scan" aria-hidden="true"></div>
+      </div>
+      <div class="run-info" aria-live="polite">
+        <div class="bar big"><i id="run-bar"></i></div>
+        <p id="run-text">Starting…</p>
+        <button class="btn ghost" id="cancel" type="button">Cancel</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Results -->
+  <section class="view hidden" id="v-result">
+    <div class="watch">
+      <div class="player">
+        <div class="screen" id="screen">
+          <video id="video" playsinline muted preload="auto"></video>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div class="controls">
+          <button class="btn icon" id="play" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path id="play-icon" d="M7 4l13 8-13 8z"/></svg></button>
+          <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Position in video">
+          <span class="time" id="clock">0:00</span>
+          <label class="check small"><input type="checkbox" id="show-boxes" checked> Boxes</label>
+        </div>
+      </div>
+
+      <div class="counter" aria-live="off">
+        <div class="tally">
+          <span class="digits" id="tally">0</span>
+          <span class="tally-of" id="tally-of">vehicles</span>
+        </div>
+        <ul class="split" id="split"></ul>
+        <ul class="classes" id="classes"></ul>
+        <ul class="zone-now" id="zone-now"></ul>
+      </div>
+    </div>
+
+    <div class="sheet">
+      <section class="block">
+        <header class="block-head">
+          <h2>Traffic over time</h2>
+          <ul class="legend" id="flow-legend"></ul>
+        </header>
+        <div class="chart" id="chart"></div>
+        <div class="tip hidden" id="tip" role="tooltip"></div>
+      </section>
+
+      <section class="block two">
+        <div>
+          <h2>In short</h2>
+          <ul class="summary" id="summary"></ul>
+          <div class="actions">
+            <button class="btn ghost" id="edit" type="button">Change line or zones</button>
+            <div class="menu-wrap">
+              <button class="btn ghost" id="export" type="button" aria-haspopup="true" aria-expanded="false">Download</button>
+              <div class="menu hidden" id="export-menu" role="menu">
+                <button role="menuitem" data-dl="crossings" type="button">Crossings (CSV)</button>
+                <button role="menuitem" data-dl="windows" type="button">Time steps (CSV)</button>
+                <button role="menuitem" data-dl="json" type="button">Everything (JSON)</button>
+              </div>
+            </div>
+            <button class="btn danger-ghost hidden" id="delete" type="button">Delete video</button>
+          </div>
+          <p class="meta" id="run-meta"></p>
+        </div>
+        <div>
+          <h2>Crossings</h2>
+          <div class="table-wrap">
+            <table class="events">
+              <thead><tr><th scope="col">Time</th><th scope="col">Vehicle</th><th scope="col">Direction</th></tr></thead>
+              <tbody id="events"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<dialog id="privacy">
+  <h2>Privacy</h2>
+  <p>Videos are analysed on this server. Nothing is sent to any other service.</p>
+  <p>Uploaded videos and their results are deleted automatically after 24 hours. You can delete a video sooner from its results.</p>
+  <p>Traffic footage can show number plates and people. Only upload video you're allowed to use.</p>
+  <form method="dialog"><button class="btn primary">Close</button></form>
+</dialog>
+</body>
+</html>

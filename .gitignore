@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+.env
+models/*.onnx
+samples/*.mp4
+samples/*.webm
+
+samples/previews/
