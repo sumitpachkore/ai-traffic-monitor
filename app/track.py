@@ -59,14 +59,19 @@ class Tracker:
         """Update with one frame's detections (x1, y1, x2, y2, score, class). Returns confirmed tracks seen this frame."""
         preds = np.array([tr.predict(t) for tr in self.tracks]).reshape(-1, 4)
         boxes = dets[:, :4] if len(dets) else np.zeros((0, 4))
-        m = iou(preds, boxes)
+        lasts = np.array([tr.box for tr in self.tracks]).reshape(-1, 4)
+        # Match against where a track was predicted to be and where it was last seen: a vehicle that turns sharply is
+        # nowhere near its straight-line prediction, but still close to its last position.
+        m = np.maximum(iou(preds, boxes), iou(lasts, boxes))
         # Fall back on centre distance for small, fast vehicles whose predicted box misses the new one.
         if len(preds) and len(boxes):
             pc = (preds[:, :2] + preds[:, 2:]) / 2
             dc = (boxes[:, :2] + boxes[:, 2:]) / 2
             size = np.maximum(preds[:, 2] - preds[:, 0], preds[:, 3] - preds[:, 1])
-            dist = np.linalg.norm(pc[:, None] - dc[None], axis=2) / (size[:, None] + 1e-9)
-            m = np.where((m < self.min_iou) & (dist < 0.5), self.min_iou + 0.01 * (1 - dist), m)
+            lc = (lasts[:, :2] + lasts[:, 2:]) / 2
+            dist = np.minimum(np.linalg.norm(pc[:, None] - dc[None], axis=2),
+                              np.linalg.norm(lc[:, None] - dc[None], axis=2)) / (size[:, None] + 1e-9)
+            m = np.where((m < self.min_iou) & (dist < 1.0), self.min_iou + 0.01 * (1 - dist), m)
             # Never let a track jump: the new box must be near where the track was last seen or was predicted to be.
             last = np.array([(tr.box[:2] + tr.box[2:]) / 2 for tr in self.tracks])
             jump = np.minimum(np.linalg.norm(last[:, None] - dc[None], axis=2), np.linalg.norm(pc[:, None] - dc[None], axis=2))

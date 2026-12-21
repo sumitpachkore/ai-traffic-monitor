@@ -1,0 +1,35 @@
+name: accuracy
+
+# Runs the real detector on the sample clip and compares the counts with the hand count in evals/highway.
+# Fails if any crossing is missed or counted twice. Separate from the tests because it downloads the clip from Pexels.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  highway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            models/yolox_s.onnx
+            samples/highway.mp4
+          key: model-and-sample-c5c2d13e59ae-90b377b01013
+      - run: python -m app.get_model && python -m app.get_sample
+      - name: Score the counts against the hand count
+        run: |
+          python -m app.evaluate score samples/highway.mp4 evals/highway/setup.json evals/highway/truth.json --json score.json
+          python -c "import json,sys; s=json.load(open('score.json')); print(f\"{s['matched']} of {s['truth']} matched, {s['extra']} extra\"); sys.exit(s['missed'] or s['extra'])"

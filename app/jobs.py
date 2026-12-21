@@ -25,10 +25,12 @@ from app.detect import ROOT
 DATA = Path(os.getenv("DATA_DIR") or ROOT / "data")
 VIDEOS = DATA / "videos"
 RESULTS = DATA / "results"
+# Results made at build time (python -m app.precompute), read-only. Lets a small demo server show the sample at once.
+PRECOMPUTED = Path(os.getenv("PRECOMPUTED_DIR") or ROOT / "precomputed")
 SAMPLE = Path(os.getenv("SAMPLE_PATH") or ROOT / "samples" / "highway.mp4")
 VIDEO_TTL = float(os.getenv("VIDEO_TTL_HOURS") or 24) * 3600
 MAX_QUEUE = int(os.getenv("MAX_QUEUE") or 4)
-VERSION = "1"  # bump when the analysis changes, so cached results are not reused
+VERSION = "2"  # bump when the analysis changes, so cached results are not reused
 
 SAMPLE_SETUP = {
     "line": {"a": [0.0, 0.62], "b": [1.0, 0.62], "names": ["Towards the camera", "Away from the camera"]},
@@ -128,6 +130,14 @@ def result_key(vid: str, setup: dict) -> str:
     return f"{vid}-{hashlib.sha256(blob).hexdigest()[:20]}"
 
 
+def result_file(key: str) -> Path | None:
+    for d in (RESULTS, PRECOMPUTED):
+        p = d / f"{key}.json"
+        if p.exists():
+            return p
+    return None
+
+
 @dataclass
 class Job:
     id: str
@@ -177,7 +187,7 @@ class Runner:
                 if j.key == key and j.status in ("queued", "running"):
                     return j
             job = Job(secrets.token_hex(8), vid, setup, key)
-            if (RESULTS / f"{key}.json").exists():
+            if result_file(key):
                 job.status, job.progress, job.finished = "done", 1.0, time.time()
             else:
                 active = [j for j in self.jobs.values() if j.status in ("queued", "running")]
@@ -192,8 +202,8 @@ class Runner:
         return job
 
     def result(self, job: Job) -> dict | None:
-        p = RESULTS / f"{job.key}.json"
-        return json.loads(p.read_text("utf-8")) if job.status == "done" and p.exists() else None
+        p = result_file(job.key)
+        return json.loads(p.read_text("utf-8")) if job.status == "done" and p else None
 
     def cancel(self, job: Job) -> None:
         if job.status in ("queued", "running"):

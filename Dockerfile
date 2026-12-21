@@ -13,14 +13,16 @@ COPY app ./app
 COPY static ./static
 
 # The detector (YOLOX-s, Apache-2.0) is downloaded at build time and checked against its SHA-256.
-# The sample clip is optional: build with --build-arg SAMPLE=1 to include it (Pexels licence, not redistributed here).
-ARG SAMPLE=0
-RUN python -m app.get_model && if [ "$SAMPLE" = "1" ]; then python -m app.get_sample; fi
+# The sample clip (Pexels licence) is downloaded too, and analysed once so the sample shows results at once.
+# Build with --build-arg SAMPLE=0 to leave it out.
+ARG SAMPLE=1
+RUN python -m app.get_model \
+ && if [ "$SAMPLE" = "1" ]; then python -m app.get_sample && python -m app.precompute; fi
 
-# Run as a normal user; uploads and results live in /data and are deleted after VIDEO_TTL_HOURS.
-RUN useradd --create-home --uid 10001 appuser && mkdir -p /data && chown appuser /data
+# Run as a normal user (uid 1000, which hosts such as Hugging Face Spaces expect). Uploads and results live in /data
+# and are deleted after VIDEO_TTL_HOURS. Live camera addresses stay off unless LIVE_STREAMS=1.
+RUN useradd --create-home --uid 1000 appuser && mkdir -p /data && chown appuser /data
 USER appuser
-VOLUME ["/data"]
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \

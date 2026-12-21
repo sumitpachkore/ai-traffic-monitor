@@ -36,6 +36,15 @@
         <button class="btn primary" id="choose" type="button">Choose a video</button>
         <button class="btn ghost" id="sample" type="button">Try the sample clip</button>
       </div>
+      <button class="link live-open" id="live-open" type="button" aria-expanded="false">Watch a live camera instead</button>
+      <form class="live-form hidden" id="live-form">
+        <label for="live-url">Camera stream address</label>
+        <div class="live-row">
+          <input id="live-url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="rtsp://camera-address/stream">
+          <button class="btn primary" id="live-connect" type="submit">Connect</button>
+        </div>
+        <p class="meta" id="live-note">RTSP, RTMP, HTTP or HLS. <button class="link small" id="live-sample" type="button">Play the sample clip as a camera</button></p>
+      </form>
       <div class="upload hidden" id="upload">
         <div class="bar"><i id="upload-bar"></i></div>
         <span id="upload-text">Uploading…</span>
@@ -51,6 +60,7 @@
         <div class="tools" role="toolbar" aria-label="Drawing">
           <button class="chip on" data-mode="line" type="button">Counting line</button>
           <button class="chip" data-mode="zone" type="button" id="add-zone">Add a zone</button>
+          <button class="chip" data-mode="gate" type="button" id="add-gate">Add a junction gate</button>
           <button class="chip hidden" id="finish-zone" type="button">Finish zone</button>
           <button class="chip hidden" id="cancel-zone" type="button">Cancel</button>
         </div>
@@ -79,6 +89,12 @@
         </fieldset>
 
         <fieldset>
+          <legend>Junction gates</legend>
+          <ul class="zones gates" id="gates"></ul>
+          <p class="empty-note" id="gates-note">Put a gate across each arm of a junction to count turns.</p>
+        </fieldset>
+
+        <fieldset>
           <legend>Detail</legend>
           <div class="seg" role="radiogroup" aria-label="Frames checked per second">
             <label><input type="radio" name="fps" value="5" checked><span>Quick</span></label>
@@ -88,6 +104,7 @@
             <select id="window">
               <option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option>
               <option value="30">30 seconds</option><option value="60">1 minute</option>
+              <option value="300" class="live-only">5 minutes</option><option value="900" class="live-only">15 minutes</option>
             </select>
           </label>
           <label class="check"><input type="checkbox" id="tiled"> Look harder for small, distant vehicles</label>
@@ -152,6 +169,11 @@
         <div class="tip hidden" id="tip" role="tooltip"></div>
       </section>
 
+      <section class="block hidden" id="junction-block">
+        <h2>Turning movements</h2>
+        <div id="junction"></div>
+      </section>
+
       <section class="block two">
         <div>
           <h2>In short</h2>
@@ -182,12 +204,63 @@
       </section>
     </div>
   </section>
+  <!-- Live camera -->
+  <section class="view hidden" id="v-live">
+    <div class="watch">
+      <div class="player">
+        <div class="screen">
+          <img id="live-img" alt="Newest analysed picture from the camera">
+          <span class="live-pill" id="live-status">Connecting</span>
+        </div>
+        <div class="controls">
+          <span class="live-source" id="live-source"></span>
+          <span class="time" id="live-clock">0:00</span>
+          <button class="btn stop" id="live-stop" type="button">Stop watching</button>
+        </div>
+      </div>
+      <div class="counter">
+        <div class="tally">
+          <span class="digits" id="live-tally">0</span>
+          <span class="tally-of" id="live-of">vehicles so far</span>
+        </div>
+        <ul class="split" id="live-split"></ul>
+        <ul class="classes" id="live-classes"></ul>
+        <ul class="zone-now" id="live-zones"></ul>
+      </div>
+    </div>
+    <div class="sheet">
+      <section class="block">
+        <header class="block-head">
+          <h2>Recent traffic</h2>
+          <ul class="legend" id="live-legend"></ul>
+        </header>
+        <div class="chart" id="live-chart"></div>
+        <div class="tip hidden" id="live-tip" role="tooltip"></div>
+      </section>
+      <section class="block hidden" id="live-junction-block">
+        <h2>Turning movements</h2>
+        <div id="live-junction"></div>
+      </section>
+      <section class="block">
+        <h2>Latest crossings</h2>
+        <div class="table-wrap">
+          <table class="events">
+            <thead><tr><th scope="col">Time</th><th scope="col">Vehicle</th><th scope="col">Direction</th></tr></thead>
+            <tbody id="live-events"></tbody>
+          </table>
+        </div>
+        <div class="actions">
+          <button class="btn ghost" id="live-download" type="button">Download time steps (CSV)</button>
+        </div>
+      </section>
+    </div>
+  </section>
 </main>
 
 <dialog id="privacy">
   <h2>Privacy</h2>
-  <p>Videos are analysed on this server. Nothing is sent to any other service.</p>
-  <p>Uploaded videos and their results are deleted automatically after 24 hours. You can delete a video sooner from its results.</p>
+  <p>Videos and camera pictures are analysed on this server. Nothing is sent to any other service.</p>
+  <p>Uploaded videos and their results are deleted automatically after 24 hours. You can delete a video sooner from its results. Live camera pictures are never saved; only the counts are kept while you watch.</p>
   <p>Traffic footage can show number plates and people. Only upload video you're allowed to use.</p>
   <form method="dialog"><button class="btn primary">Close</button></form>
 </dialog>

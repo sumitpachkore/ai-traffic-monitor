@@ -8,6 +8,7 @@ const LEVEL_TEXT = { free: "Free flow", moderate: "Moderate", heavy: "Heavy", ja
 const LEVEL_COLOR = { free: "#8FCB9F", moderate: "#EFC44A", heavy: "#DD7A36", jammed: "#9E2A2B" };
 const DIR_COLOR = ["#1F5F99", "#C0517F"];
 const MAX_ZONES = 4;
+const MAX_GATES = 6;
 
 const S = {
   video: null,     // metadata from the server
@@ -18,6 +19,8 @@ const S = {
   mode: "line",
   draft: null,     // points of a zone being drawn
   rate: null,      // seconds of analysis per analysed frame, learned from the last run
+  live: null,      // the camera monitor, when watching a live camera
+  liveOn: false,   // whether this server accepts camera addresses
 };
 
 /* ---------- helpers ---------- */
@@ -116,27 +119,34 @@ function upload(file) {
 
 /* ---------- setup ---------- */
 
-function openSetup(video, setup, localUrl) {
+function openSetup(video, setup, localUrl, monitor = null) {
   S.video = video;
+  S.live = monitor;
   S.setup = JSON.parse(JSON.stringify(setup));
+  S.setup.gates = S.setup.gates || [];
   if (localUrl !== undefined) S.localUrl = localUrl;
   S.mode = "line";
   S.draft = null;
-  history.replaceState(null, "", `#v=${video.id}`);
+  const isLive = !!monitor;
+  if (isLive) history.replaceState(null, "", location.pathname);
+  else history.replaceState(null, "", `#v=${video.id}`);
   $("#video-name").textContent = video.name;
-  $("#video-meta").textContent = `${clock(video.duration)} long, ${video.width}×${video.height}`;
+  $("#video-meta").textContent = isLive ? `Live camera, ${video.width}×${video.height}` : `${clock(video.duration)} long, ${video.width}×${video.height}`;
+  $$("#window .live-only").forEach(o => { o.hidden = !isLive; o.disabled = !isLive; });
+  $("#run").textContent = isLive ? "Start watching" : "Count vehicles";
   $("#dir-a").value = S.setup.line.names[0];
   $("#dir-b").value = S.setup.line.names[1];
   $(`input[name=fps][value="${S.setup.fps === 5 ? 5 : 10}"]`).checked = true;
   $("#window").value = String(S.setup.window);
   $("#tiled").checked = !!S.setup.tiled;
   const img = $("#frame");
-  img.src = `/api/videos/${video.id}/frame.jpg`;
+  img.src = isLive ? `/api/live/${video.id}/first.jpg` : `/api/videos/${video.id}/frame.jpg`;
   $("#draw").setAttribute("viewBox", `0 0 ${video.width} ${video.height}`);
   showError("#setup-error");
   show("v-setup");
   setMode("line");
   renderZonesList();
+  renderGatesList();
   estimate();
   img.decode().then(draw).catch(draw);
 }
@@ -168,7 +178,7 @@ function draw() {
       root.append(v);
     });
   });
-  if (S.draft) {
+  if (S.draft && S.mode === "zone") {
     const pts = S.draft.map(px);
     root.append(svg("polyline", { class: "zone active", points: pts.map(p => p.join(",")).join(" ") }));
     pts.forEach((p, i) => {
@@ -176,6 +186,25 @@ function draw() {
       if (i === 0 && pts.length >= 3) v.addEventListener("pointerdown", e => { e.stopPropagation(); finishZone(); });
       root.append(v);
     });
+  }
+  S.setup.gates.forEach((g, gi) => {
+    const ga = px(g.a), gb = px(g.b);
+    root.append(svg("line", { class: "gate-shadow", x1: ga[0], y1: ga[1], x2: gb[0], y2: gb[1] }));
+    root.append(svg("line", { class: "gate", x1: ga[0], y1: ga[1], x2: gb[0], y2: gb[1] }));
+    const label = svg("text", { class: "gate-label", x: (ga[0] + gb[0]) / 2, y: (ga[1] + gb[1]) / 2 - 12 * k });
+    label.style.fontSize = `${14 * k}px`;
+    label.style.strokeWidth = `${4 * k}px`;
+    label.textContent = g.name;
+    root.append(label);
+    if (S.mode === "line") [["a", ga], ["b", gb]].forEach(([key, p]) => {
+      const h = svg("circle", { class: "ghandle", cx: p[0], cy: p[1], r: r * 0.8 });
+      grab(h, pt => { S.setup.gates[gi][key] = pt; });
+      root.append(h);
+    });
+  });
+  if (S.mode === "gate" && S.draft && S.draft.length === 1) {
+    const p = px(S.draft[0]);
+    root.append(svg("circle", { class: "ghandle", cx: p[0], cy: p[1], r: r * 0.8 }));
   }
   // The counting line, with A and B shown on the side each direction crosses towards.
   const a = px(S.setup.line.a), b = px(S.setup.line.b);
@@ -229,25 +258,50 @@ function grab(node, set) {
 }
 
 $("#draw").addEventListener("pointerdown", e => {
-  if (S.mode !== "zone") return;
-  S.draft.push(toPoint(e));
-  draw();
-  zoneHint();
+  if (S.mode === "zone") {
+    S.draft.push(toPoint(e));
+    draw();
+    zoneHint();
+  } else if (S.mode === "gate") {
+    S.draft.push(toPoint(e));
+    if (S.draft.length === 2) return finishGate();
+    draw();
+    gateHint();
+  }
 });
 
 function setMode(mode) {
   S.mode = mode;
-  if (mode === "zone") S.draft = [];
-  else S.draft = null;
-  $("#stage").classList.toggle("drawing", mode === "zone");
+  S.draft = mode === "line" ? null : [];
+  const drawing = mode !== "line";
+  $("#stage").classList.toggle("drawing", drawing);
   $$(".tools [data-mode]").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
   $("#finish-zone").classList.toggle("hidden", mode !== "zone");
-  $("#cancel-zone").classList.toggle("hidden", mode !== "zone");
+  $("#cancel-zone").classList.toggle("hidden", !drawing);
   $("#add-zone").disabled = mode !== "zone" && S.setup.zones.length >= MAX_ZONES;
-  $("#run").disabled = mode === "zone";
+  $("#add-gate").disabled = mode !== "gate" && S.setup.gates.length >= MAX_GATES;
+  runReady();
   if (mode === "zone") zoneHint();
-  else $("#hint").textContent = "Drag the ends of the yellow line to where vehicles cross the road. Drag a zone's corners to reshape it.";
+  else if (mode === "gate") gateHint();
+  else $("#hint").textContent = "Drag the ends of the yellow line to where vehicles cross the road. Drag the corners of zones and the ends of gates to adjust them.";
   draw();
+}
+function runReady() {
+  $("#run").disabled = S.mode !== "line" || S.setup.gates.length === 1;
+}
+function gateHint() {
+  $("#hint").textContent = S.draft.length === 0
+    ? "Click one edge of a road leading into the junction."
+    : "Now click the other edge of that road.";
+}
+function finishGate() {
+  const [a, b] = S.draft;
+  if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.03) { S.draft = []; draw(); return gateHint(); }
+  S.setup.gates.push({ name: `Arm ${S.setup.gates.length + 1}`, a, b });
+  setMode("line");
+  renderGatesList();
+  const inputs = $$("#gates input");
+  inputs[inputs.length - 1].select();
 }
 function zoneHint() {
   const n = S.draft.length;
@@ -267,12 +321,13 @@ function finishZone() {
 
 $$(".tools [data-mode]").forEach(b => b.addEventListener("click", () => {
   if (b.dataset.mode === "zone" && S.setup.zones.length >= MAX_ZONES) return;
+  if (b.dataset.mode === "gate" && S.setup.gates.length >= MAX_GATES) return;
   setMode(b.dataset.mode);
 }));
 $("#finish-zone").addEventListener("click", finishZone);
 $("#cancel-zone").addEventListener("click", () => setMode("line"));
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && S.mode === "zone") setMode("line");
+  if (e.key === "Escape" && S.mode !== "line" && !$("#v-setup").classList.contains("hidden")) setMode("line");
   if (e.key === "Enter" && S.mode === "zone" && S.draft.length >= 3) finishZone();
 });
 
@@ -290,6 +345,27 @@ function renderZonesList() {
   $("#add-zone").disabled = S.setup.zones.length >= MAX_ZONES;
 }
 
+function removeIcon() {
+  const s = svg("svg", { viewBox: "0 0 24 24", width: "18", height: "18", "aria-hidden": "true" });
+  s.append(svg("path", { d: "M6 6l12 12M18 6L6 18", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round" }));
+  return s;
+}
+function renderGatesList() {
+  const list = $("#gates");
+  list.replaceChildren(...S.setup.gates.map((g, i) => el("li", {},
+    el("span", { class: "swatch", "aria-hidden": "true" }),
+    el("input", { value: g.name, maxlength: "40", "aria-label": `Name of gate ${i + 1}`,
+      oninput: e => { g.name = e.target.value; draw(); } }),
+    el("button", { type: "button", "aria-label": `Remove ${g.name}`, title: "Remove gate",
+      onclick: () => { S.setup.gates.splice(i, 1); renderGatesList(); setMode("line"); } }, removeIcon()))));
+  const n = S.setup.gates.length;
+  $("#gates-note").textContent = n === 0 ? "Put a gate across each arm of a junction to count turns."
+    : n === 1 ? "Add at least one more gate. Turns are counted between gates." : "";
+  $("#gates-note").classList.toggle("hidden", n >= 2);
+  $("#add-gate").disabled = n >= MAX_GATES;
+  runReady();
+}
+
 $("#dir-a").addEventListener("input", e => { S.setup.line.names[0] = e.target.value; });
 $("#dir-b").addEventListener("input", e => { S.setup.line.names[1] = e.target.value; });
 $("#swap").addEventListener("click", () => {
@@ -303,6 +379,10 @@ $("#tiled").addEventListener("change", e => { S.setup.tiled = e.target.checked; 
 
 function estimate() {
   if (!S.video) return;
+  if (S.live) {
+    $("#estimate").textContent = "Counts keep running until you stop watching.";
+    return;
+  }
   const frames = S.video.duration * S.setup.fps;
   const per = (S.rate || 0.3) * (S.setup.tiled ? 3 : 1);
   const secs = frames * per;
@@ -317,6 +397,20 @@ $("#run").addEventListener("click", async () => {
   showError("#setup-error");
   const setup = { ...S.setup, line: { ...S.setup.line, names: [$("#dir-a").value, $("#dir-b").value] } };
   $("#run").disabled = true;
+  if (S.live) {
+    try {
+      const m = await api(`/api/live/${S.live.id}/start`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup),
+      });
+      S.setup = setup;
+      openLive(m);
+    } catch (err) {
+      showError("#setup-error", err.message);
+    } finally {
+      runReady();
+    }
+    return;
+  }
   try {
     const job = await api(`/api/videos/${S.video.id}/jobs`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup),
@@ -383,6 +477,7 @@ function openResult(result) {
   $("#delete").classList.toggle("hidden", !!S.video.sample);
   renderStatic();
   renderChart();
+  renderJunction(result, $("#junction-block"), $("#junction"));
   update();
 }
 
@@ -473,6 +568,13 @@ function paint(cur) {
     ctx.stroke();
     ctx.setLineDash([]);
   });
+  (r.setup.gates || []).forEach(g => {
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 6 * u;
+    ctx.beginPath(); ctx.moveTo(g.a[0] * W, g.a[1] * H); ctx.lineTo(g.b[0] * W, g.b[1] * H); ctx.stroke();
+    ctx.strokeStyle = "#0E5A8A"; ctx.lineWidth = 3.5 * u;
+    ctx.beginPath(); ctx.moveTo(g.a[0] * W, g.a[1] * H); ctx.lineTo(g.b[0] * W, g.b[1] * H); ctx.stroke();
+  });
   // Counting line: flashes when a vehicle crosses.
   const recent = r.events.some(e => started && cur >= e.t && cur - e.t < 0.45);
   const [ax, ay] = r.setup.line.a, [bx, by] = r.setup.line.b;
@@ -547,11 +649,40 @@ function seek(t, play) {
   update();
 }
 
+/* ---------- junction: where vehicles came from and went to ---------- */
+
+function renderJunction(r, block, box) {
+  const j = r.junction;
+  block.classList.toggle("hidden", !j);
+  if (!j) return;
+  const max = Math.max(1, ...j.matrix.flat());
+  const head = el("tr", {}, el("th", { class: "corner", scope: "col", text: "From ↓  To →" }),
+    ...j.names.map(name => el("th", { scope: "col", text: name })));
+  const rows = j.names.map((from, a) => el("tr", {}, el("th", { scope: "row", text: from }),
+    ...j.names.map((to, b) => {
+      if (a === b) return el("td", { class: "same", text: "–", "aria-label": "Same arm" });
+      const v = j.matrix[a][b];
+      const classes = Object.entries(j.by_class[a][b]).map(([k, c]) => `${c} ${k}`).join(", ");
+      const td = el("td", { text: v, title: v ? `${from} to ${to}: ${classes}` : `${from} to ${to}: none` });
+      if (v) {
+        const k = v / max;
+        td.style.background = `rgba(14, 90, 138, ${0.12 + 0.78 * k})`;
+        if (k > 0.45) td.classList.add("hot");
+      }
+      return td;
+    })));
+  const partial = j.one_gate.reduce((a, b) => a + b, 0);
+  box.replaceChildren(
+    el("div", { class: "od-wrap" }, el("table", { class: "od" }, el("thead", {}, head), el("tbody", {}, ...rows))),
+    el("p", { class: "od-note", text: `${plural(j.trips.length, "vehicle")} crossed two gates.` +
+      (partial ? ` ${plural(partial, "other vehicle")} crossed only one gate, so where ${partial === 1 ? "it" : "they"} came from or went isn't known.` : "") }));
+}
+
 /* ---------- chart: flow per time step, then one congestion strip per zone ---------- */
 
-function renderChart() {
-  const r = S.result, wins = r.windows;
-  const box = $("#chart");
+function renderChart(r = S.result, box = $("#chart"), tipEl = $("#tip"), live = false) {
+  const wins = r.windows;
+  if (!wins.length) { box.replaceChildren(); return; }
   const W = Math.max(300, box.clientWidth);
   const narrow = W < 560;
   const left = narrow ? 30 : 40, right = 8, top = 8;
@@ -597,10 +728,10 @@ function renderChart() {
       g.append(svg("rect", { x: x + 1, y: zy, width: Math.max(1, colW - 2), height: stripH, rx: 3, fill: LEVEL_COLOR[w.zones[zi].level] }));
     });
     const hit = svg("rect", { class: "hit", x, y: 0, width: colW, height: H });
-    hit.addEventListener("pointerenter", e => tip(e, w, g));
-    hit.addEventListener("pointermove", e => tip(e, w, g));
-    hit.addEventListener("pointerleave", () => { $("#tip").classList.add("hidden"); g.classList.remove("hover"); });
-    hit.addEventListener("click", () => seek(w.start, true));
+    hit.addEventListener("pointerenter", e => tip(e, w, g, r, tipEl, box));
+    hit.addEventListener("pointermove", e => tip(e, w, g, r, tipEl, box));
+    hit.addEventListener("pointerleave", () => { tipEl.classList.add("hidden"); g.classList.remove("hover"); });
+    if (!live) hit.addEventListener("click", () => seek(w.start, true));
     g.append(hit);
     s.append(g);
   });
@@ -609,22 +740,23 @@ function renderChart() {
     tx.textContent = z.name;
     s.append(tx);
   });
-  s.append(svg("line", { class: "playhead", x1: left, x2: left, y1: top, y2: H }));
-  const span = wins.length * r.setup.window;
-  S.chartX = t => left + Math.min(1, Math.max(0, t / span)) * plotW;
+  if (!live) {
+    s.append(svg("line", { class: "playhead", x1: left, x2: left, y1: top, y2: H }));
+    const span = wins.length * r.setup.window;
+    S.chartX = t => left + Math.min(1, Math.max(0, t / span)) * plotW;
+  }
   box.replaceChildren(s);
 }
 
-function tip(e, w, g) {
-  const r = S.result;
-  const t = $("#tip");
+function tip(e, w, g, r, t, box) {
   t.replaceChildren(
     el("b", { text: `${clock(w.start)} to ${clock(w.end)}` }), el("br"),
     ...r.totals.names.flatMap((n, i) => [`${n}: ${w.flow[i]}`, el("br")]),
+    ...(w.trips != null ? [`Through the junction: ${w.trips}`, el("br")] : []),
     ...w.zones.flatMap(z => [`${z.name}: ${LEVEL_TEXT[z.level]}, ${z.vehicles.toFixed(1)} vehicles, ${Math.round(z.occupancy * 100)}% covered`, el("br")]));
   t.lastChild.remove();
   t.classList.remove("hidden");
-  $$("#chart .col.hover").forEach(c => c.classList.remove("hover"));
+  $$(".col.hover", box).forEach(c => c.classList.remove("hover"));
   g.classList.add("hover");
   const block = t.parentElement.getBoundingClientRect();
   let x = e.clientX - block.left + 14, yy = e.clientY - block.top + 14;
@@ -653,6 +785,14 @@ function csv(rows) {
     return /[",\n]/.test(s) || /^[=+\-@]/.test(s) ? `"${s.replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"` : s;
   }).join(",")).join("\n");
 }
+function stepsCsv(r) {
+  const names = r.totals.names;
+  const head = ["start_seconds", "end_seconds", names[0], names[1], "level"];
+  if (r.junction) head.push("through_junction");
+  r.zones.forEach(z => head.push(z.name + " vehicles", z.name + " road covered", z.name + " level"));
+  return csv([head, ...r.windows.map(w => [w.start, w.end, w.flow[0], w.flow[1], w.level,
+    ...(r.junction ? [w.trips] : []), ...w.zones.flatMap(z => [z.vehicles, z.occupancy, z.level])])]);
+}
 function save(name, text, type) {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = el("a", { href: url, download: name });
@@ -668,10 +808,7 @@ $$("#export-menu [data-dl]").forEach(b => b.addEventListener("click", () => {
     save(`${base}-crossings.csv`, csv([["time_seconds", "vehicle", "direction", "track"],
       ...r.events.map(e => [e.t, e.label, names[e.direction], e.id])]), "text/csv");
   } else if (b.dataset.dl === "windows") {
-    const head = ["start_seconds", "end_seconds", names[0], names[1], "level"];
-    r.zones.forEach(z => head.push(`${z.name} vehicles`, `${z.name} road covered`, `${z.name} level`));
-    save(`${base}-time-steps.csv`, csv([head, ...r.windows.map(w => [w.start, w.end, w.flow[0], w.flow[1], w.level,
-      ...w.zones.flatMap(z => [z.vehicles, z.occupancy, z.level])])]), "text/csv");
+    save(base + "-time-steps.csv", stepsCsv(r), "text/csv");
   } else {
     save(`${base}-results.json`, JSON.stringify(r, null, 1), "application/json");
   }
@@ -685,10 +822,153 @@ $("#delete").addEventListener("click", async () => {
   } catch (err) { alert(err.message); }
 });
 
+/* ---------- live camera ---------- */
+
+let liveTimer = 0, liveImgTimer = 0, liveCount = -1, liveWindows = "";
+const LIVE_TEXT = { ready: "Ready", connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", stopped: "Stopped", failed: "Stopped" };
+
+function liveForm() {
+  $("#live-url").disabled = !S.liveOn;
+  $("#live-connect").disabled = !S.liveOn;
+  $("#live-note").firstChild.textContent = S.liveOn ? "RTSP, RTMP, HTTP or HLS. " : "Camera addresses are turned off on this server. ";
+}
+fetch("/api/health").then(r => r.json()).then(h => { S.liveOn = !!h.live; liveForm(); }).catch(() => {});
+$("#live-open").addEventListener("click", () => {
+  const open = $("#live-form").classList.toggle("hidden") === false;
+  $("#live-open").setAttribute("aria-expanded", String(open));
+  if (open && S.liveOn) $("#live-url").focus();
+});
+$("#live-form").addEventListener("submit", e => { e.preventDefault(); connect($("#live-url").value.trim()); });
+$("#live-sample").addEventListener("click", () => connect("sample"));
+
+async function connect(url) {
+  showError("#start-error");
+  if (!url) return showError("#start-error", "Enter the camera's stream address.");
+  const btn = $("#live-connect"), label = btn.textContent;
+  btn.disabled = true;
+  $("#live-sample").disabled = true;
+  btn.textContent = "Connecting…";
+  try {
+    const r = await api("/api/live", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+    const m = r.monitor;
+    openSetup({ id: m.id, name: m.sample ? "Sample clip as a live camera" : "Live camera", width: m.width, height: m.height,
+      duration: 0, sample: false, live: true }, r.setup, null, m);
+  } catch (err) {
+    showError("#start-error", err.message);
+  } finally {
+    btn.textContent = label;
+    $("#live-sample").disabled = false;
+    liveForm();
+  }
+}
+
+function openLive(m) {
+  S.live = m;
+  history.replaceState(null, "", `#live=${m.id}`);
+  show("v-live");
+  $("#live-source").textContent = m.source;
+  $("#live-stop").disabled = false;
+  $("#live-stop").textContent = "Stop watching";
+  $("#live-img").src = `/api/live/${m.id}/first.jpg`;
+  clearTimeout(liveTimer);
+  clearTimeout(liveImgTimer);
+  liveCount = -1;
+  liveWindows = "";
+  renderLive(m);
+  pollLive(m.id);
+  refreshLiveImage(m.id);
+}
+
+const liveDone = m => ["stopped", "failed"].includes(m.status);
+
+async function pollLive(id) {
+  if (!S.live || S.live.id !== id) return;
+  try {
+    const m = await api(`/api/live/${id}`);
+    if (!S.live || S.live.id !== id) return;
+    S.live = m;
+    renderLive(m);
+    if (liveDone(m)) return;
+  } catch (err) {
+    S.live = { ...S.live, status: "failed", error: err.message };
+    renderLive(S.live);
+    return;
+  }
+  liveTimer = setTimeout(() => pollLive(id), 1500);
+}
+
+function refreshLiveImage(id) {
+  if (!S.live || S.live.id !== id || liveDone(S.live)) return;
+  const next = new Image();
+  next.onload = () => {
+    if (S.live && S.live.id === id) $("#live-img").src = next.src;
+    liveImgTimer = setTimeout(() => refreshLiveImage(id), 400);
+  };
+  next.onerror = () => { liveImgTimer = setTimeout(() => refreshLiveImage(id), 2000); };
+  next.src = `/api/live/${id}/frame.jpg?t=${Date.now()}`;
+}
+
+function renderLive(m) {
+  const pill = $("#live-status");
+  pill.textContent = m.status === "failed" ? (m.error || "Stopped") : (LIVE_TEXT[m.status] || m.status);
+  pill.classList.toggle("on", m.status === "live");
+  pill.classList.toggle("warn", m.status === "reconnecting" || m.status === "connecting");
+  $("#live-clock").textContent = clock(m.elapsed || 0);
+  if (liveDone(m)) { $("#live-stop").disabled = true; $("#live-stop").textContent = "Stopped"; }
+  const r = m.report;
+  if (!r) return;
+  const t = r.totals;
+  const tally = $("#live-tally");
+  if (t.vehicles !== liveCount) {
+    tally.textContent = t.vehicles;
+    if (liveCount >= 0 && t.vehicles > liveCount) { tally.classList.remove("bump"); void tally.offsetWidth; tally.classList.add("bump"); }
+    liveCount = t.vehicles;
+  }
+  const span = r.windows.length ? r.windows[r.windows.length - 1].end - r.windows[0].start : 0;
+  $("#live-of").textContent = r.windows.length && r.windows[0].start > 0 ? `vehicles in the last ${clock(span)}` : "vehicles so far";
+  $("#live-split").replaceChildren(...t.names.map((name, i) =>
+    el("li", {}, el("span", { class: `arrow ${i ? "b" : "a"}`, text: i ? "B" : "A", "aria-hidden": "true" }), el("span", { text: name }), el("b", { text: t.by_direction[i] }))));
+  $("#live-classes").replaceChildren(...(Object.keys(t.by_class).length ? Object.entries(t.by_class).map(([k, n]) =>
+    el("li", {}, el("b", { text: n }), `${k}${n === 1 ? "" : k === "bus" ? "es" : "s"}`)) : [el("li", { text: "Waiting for the first vehicle" })]));
+  const w = r.windows[r.windows.length - 1];
+  $("#live-zones").replaceChildren(...(w && w.zones.length ? [el("li", { class: "zn-head", text: "Right now" }),
+    ...w.zones.map(z => el("li", {}, el("span", { text: z.name }), levelTag(z.level)))] : []));
+  const key = JSON.stringify(r.windows);
+  if (key !== liveWindows) {
+    liveWindows = key;
+    renderChart(r, $("#live-chart"), $("#live-tip"), true);
+    renderJunction(r, $("#live-junction-block"), $("#live-junction"));
+  }
+  $("#live-legend").replaceChildren(
+    ...t.names.map((n, i) => { const li = el("li", {}, el("i"), n); li.firstChild.style.background = DIR_COLOR[i]; return li; }),
+    ...(r.zones.length ? LEVELS.map(l => el("li", {}, el("i", { class: `l-${l}` }), LEVEL_TEXT[l])) : []));
+  const evs = r.events.slice().reverse();
+  $("#live-events").replaceChildren(...(evs.length ? evs.map(e => el("tr", {},
+    el("td", { text: clock(e.t) }), el("td", { text: e.label }),
+    el("td", {}, (() => { const d = el("span", { class: "dirdot", "aria-hidden": "true" }); d.style.background = DIR_COLOR[e.direction]; return d; })(), t.names[e.direction])))
+    : [el("tr", { class: "empty-row" }, el("td", { colspan: "3", text: "No vehicle has crossed the line yet." }))]));
+}
+
+$("#live-stop").addEventListener("click", async () => {
+  if (!S.live) return;
+  $("#live-stop").disabled = true;
+  try { S.live = await api(`/api/live/${S.live.id}/stop`, { method: "POST" }); renderLive(S.live); }
+  catch (err) { $("#live-stop").disabled = false; alert(err.message); }
+});
+$("#live-download").addEventListener("click", () => {
+  if (S.live && S.live.report) save("live-camera-time-steps.csv", stepsCsv(S.live.report), "text/csv");
+});
+
 /* ---------- navigation ---------- */
 
 function goHome() {
   video.pause();
+  if (S.live && !liveDone(S.live) && S.live.status !== "ready") {
+    fetch(`/api/live/${S.live.id}/stop`, { method: "POST" }).catch(() => {});
+  }
+  S.live = null;
+  clearTimeout(liveTimer);
+  clearTimeout(liveImgTimer);
   S.job = null;
   S.result = null;
   history.replaceState(null, "", location.pathname);
@@ -700,6 +980,11 @@ $("#privacy-open").addEventListener("click", () => $("#privacy").showModal());
 
 (async function restore() {
   history.scrollRestoration = "manual";
+  const lm = location.hash.match(/^#live=([0-9a-f]{32})$/);
+  if (lm) {
+    try { openLive(await api(`/api/live/${lm[1]}`)); } catch { history.replaceState(null, "", location.pathname); }
+    return;
+  }
   const m = location.hash.match(/^#v=(sample|[0-9a-f]{32})$/);
   if (!m) return;
   try {

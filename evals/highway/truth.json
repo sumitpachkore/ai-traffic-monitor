@@ -1,0 +1,18 @@
+{
+ "video": "Pexels 4261446, 'A Double Lane Highway For Road Travelers', 1280x720, 25 fps, 30.6 s",
+ "source": "https://www.pexels.com/video/a-double-lane-highway-for-road-travelers-4261446/",
+ "method": "Counted by hand from slit.jpg (the counting line in every frame, time running down; one smear per vehicle). The time is when the edge of the vehicle nearest the camera reaches the line: the top of a smear for vehicles coming towards the camera, the bottom for vehicles going away.",
+ "crossings": [
+  {"t": 5.15, "direction": 0, "label": "car"},
+  {"t": 5.3, "direction": 0, "label": "truck"},
+  {"t": 6.45, "direction": 0, "label": "car"},
+  {"t": 9.9, "direction": 1, "label": "car"},
+  {"t": 10.6, "direction": 0, "label": "car"},
+  {"t": 13.7, "direction": 0, "label": "car"},
+  {"t": 15.5, "direction": 0, "label": "car"},
+  {"t": 17.66, "direction": 1, "label": "car"},
+  {"t": 21.9, "direction": 1, "label": "car"},
+  {"t": 22.46, "direction": 1, "label": "car"},
+  {"t": 27.6, "direction": 0, "label": "car"}
+ ]
+}

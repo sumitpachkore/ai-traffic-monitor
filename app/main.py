@@ -10,10 +10,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import analyze, jobs
+from app import analyze, jobs, live
 from app.detect import MODEL, ROOT
 
 MAX_UPLOAD = int(os.getenv("MAX_UPLOAD_MB") or 300) * 1024 * 1024
@@ -53,7 +53,7 @@ async def headers(request: Request, call_next):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "model": MODEL.exists(), "sample": jobs.SAMPLE.exists()}
+    return {"ok": True, "model": MODEL.exists(), "sample": jobs.SAMPLE.exists(), "live": live.enabled()}
 
 
 def _meta(vid: str) -> dict:
@@ -166,6 +166,68 @@ def job_cancel(jid: str):
     job = _job(jid)
     jobs.runner.cancel(job)
     return job.view()
+
+
+# ---------- live cameras ----------
+
+def _monitor(mid: str) -> live.Monitor:
+    m = live.registry.get(mid)
+    if not m:
+        raise HTTPException(404, "This camera isn't being watched any more. Connect to it again.")
+    return m
+
+
+@app.post("/api/live")
+def live_connect(body: dict = Body(...)):
+    url = str(body.get("url") or "")
+    if url == live.SAMPLE_URL and not jobs.SAMPLE.exists():
+        raise HTTPException(404, "The sample video isn't installed on this server.")
+    try:
+        m = live.registry.add(url)
+    except live.StreamProblem as e:
+        raise HTTPException(422, str(e))
+    setup = analyze.clean_setup(jobs.SAMPLE_SETUP if m.url == live.SAMPLE_URL else {})
+    return {"monitor": m.view(), "setup": setup | {"window": 30 if m.url == live.SAMPLE_URL else 60}}
+
+
+@app.get("/api/live/{mid}/first.jpg")
+def live_first(mid: str):
+    return Response(_monitor(mid).first, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/api/live/{mid}/frame.jpg")
+def live_frame(mid: str):
+    return Response(_monitor(mid).snapshot, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/live/{mid}/start")
+def live_start(mid: str, setup: dict = Body(...)):
+    m = _monitor(mid)
+    try:
+        clean = analyze.clean_setup(setup)
+    except (ValueError, TypeError) as e:
+        raise HTTPException(422, str(e) or "The setup isn't valid.")
+    if not MODEL.exists():
+        raise HTTPException(503, "The detector model isn't installed on this server.")
+    try:
+        live.registry.start(m, clean)
+    except live.StreamProblem as e:
+        raise HTTPException(409, str(e))
+    except OverflowError as e:
+        raise HTTPException(429, str(e))
+    return m.view()
+
+
+@app.get("/api/live/{mid}")
+def live_status(mid: str):
+    return _monitor(mid).view()
+
+
+@app.post("/api/live/{mid}/stop")
+def live_stop(mid: str):
+    m = _monitor(mid)
+    m.stop()
+    return m.view()
 
 
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

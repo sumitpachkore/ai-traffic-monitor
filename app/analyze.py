@@ -1,7 +1,11 @@
-"""Turns a traffic video and a setup (one counting line, up to four zones) into counts, density and congestion over time.
+"""Turns traffic video and a setup into counts, turning movements, density and congestion over time.
 
-For each sampled frame: detect vehicles (app/detect.py), update the tracker (app/track.py), count tracks whose road
-contact point crosses the line, and measure each zone. Results are grouped into time windows.
+A setup has one counting line, up to four zones and optionally two to six junction gates. For each sampled frame: detect
+vehicles (app/detect.py), update the tracker (app/track.py), count tracks whose road contact point crosses the line,
+note which gates each track crosses, and measure each zone. Results are grouped into time steps.
+
+Gates: a vehicle's trip runs from the first gate it crosses to the last different one. With a gate on each arm of a
+junction that gives an origin–destination table (left turns, right turns, straight on) without knowing the layout.
 
 Congestion uses three signals, none of which needs a calibrated camera:
 - occupancy: the share of a zone's road surface covered by vehicles;
@@ -25,6 +29,7 @@ from app.geometry import ZoneMask, crossing, inside, to_px
 from app.track import Tracker
 
 MAX_SECONDS = 180
+WINDOWS = (5, 10, 15, 30, 60, 300, 900)  # time-step lengths in seconds; the long ones are for live cameras
 LEVELS = ["free", "moderate", "heavy", "jammed"]
 LEVEL_TEXT = {"free": "Free flow", "moderate": "Moderate", "heavy": "Heavy", "jammed": "Jammed"}
 # A zone's level in a window is the worst level any signal gives.
@@ -74,12 +79,20 @@ def clean_setup(s: dict | None) -> dict:
         if cv2.contourArea(np.array(pts, np.float32)) < 0.005:
             raise ValueError("A zone is too small.")
         zones.append({"name": (str(z.get("name") or "").strip() or f"Zone {len(zones) + 1}")[:40], "points": pts})
+    gates = []
+    for g in (s.get("gates") or [])[:6]:
+        ga, gb = pt(g.get("a")), pt(g.get("b"))
+        if np.hypot(ga[0] - gb[0], ga[1] - gb[1]) < 0.03:
+            raise ValueError("A gate is too short.")
+        gates.append({"name": (str(g.get("name") or "").strip() or f"Arm {len(gates) + 1}")[:40], "a": ga, "b": gb})
+    if len(gates) == 1:
+        raise ValueError("Add at least two gates to count turns, or remove the gate.")
     fps = int(s.get("fps") or base["fps"])
     window = int(s.get("window") or base["window"])
     conf = float(s.get("conf") or base["conf"])
-    if fps not in (5, 10, 15) or window not in (5, 10, 15, 30, 60) or not 0.15 <= conf <= 0.8:
+    if fps not in (2, 5, 10, 15) or window not in WINDOWS or not 0.15 <= conf <= 0.8:
         raise ValueError("Unsupported analysis settings.")
-    return {"line": {"a": a, "b": b, "names": names}, "zones": zones, "fps": fps, "window": window,
+    return {"line": {"a": a, "b": b, "names": names}, "zones": zones, "gates": gates, "fps": fps, "window": window,
             "conf": round(conf, 2), "tiled": bool(s.get("tiled"))}
 
 
@@ -150,21 +163,194 @@ def track_speed(path: list, box_h: float, span: float = 1.0) -> float | None:
     return float(np.hypot(x1 - x0, y1 - y0) / (t1 - t0) / box_h)
 
 
+class Engine:
+    """Feed it frames one at a time; ask it for a report whenever you like. Used for whole videos and live cameras."""
+
+    def __init__(self, setup: dict, w: int, h: int, keep_frames: bool = True, max_windows: int | None = None):
+        self.setup, self.w, self.h = setup, w, h
+        self.keep_frames, self.max_windows = keep_frames, max_windows
+        self.a, self.b = to_px([setup["line"]["a"], setup["line"]["b"]], w, h)
+        self.zones = [(z["name"], to_px(z["points"], w, h)) for z in setup["zones"]]
+        self.masks = [ZoneMask(p, w, h) for _, p in self.zones]
+        self.gates = [(g["name"], *to_px([g["a"], g["b"]], w, h)) for g in setup.get("gates", [])]
+        self.tracker = Tracker()
+        self.frames: list[dict] = []
+        self.events: list[dict] = []
+        self.counted: set[int] = set()
+        self.samples = defaultdict(lambda: {"vehicles": [], "occupancy": [], "speeds": defaultdict(list)})  # (window, zone)
+        self.track_info: dict[int, dict] = {}
+        self.analysed = 0
+        self.last_t = 0.0
+        self.live: list = []
+
+    def _box(self, tr) -> list[float]:
+        x1, y1, x2, y2 = (float(v) for v in tr.box)
+        return [round(x1 / self.w, 4), round(y1 / self.h, 4), round(x2 / self.w, 4), round(y2 / self.h, 4)]
+
+    def feed(self, frame: np.ndarray, t: float) -> list:
+        setup = self.setup
+        dets = det.detect(frame, conf=setup["conf"], tiled=setup["tiled"])
+        live = self.tracker.step(dets, t)
+        self.live, self.last_t = live, t
+        self.analysed += 1
+        win = int(t // setup["window"])
+        row = []
+        for tr in live:
+            box = self._box(tr)
+            row.append([tr.id, tr.label, *box])
+            ti = self.track_info.setdefault(tr.id, {"first": round(t, 2), "gates": []})
+            ti["last"] = round(t, 2)
+            ti["label"] = tr.label
+            if len(tr.path) < 2:
+                continue
+            moves = list(zip(tr.path[-3:-1], tr.path[-2:]))  # every move since confirmation, so fast vehicles can't skip
+            if tr.id not in self.counted:
+                for (_, ax, ay), (_, bx, by) in moves:
+                    d = crossing(self.a, self.b, (ax, ay), (bx, by))
+                    if d:
+                        self.counted.add(tr.id)
+                        self.events.append({"t": round(t, 2), "id": tr.id, "label": det.VEHICLES[tr.label],
+                                            "direction": 0 if d > 0 else 1, "box": box})
+                        break
+            seen = {g for _, g in ti["gates"]}
+            for gi, (_, ga, gb) in enumerate(self.gates):
+                if gi in seen:
+                    continue
+                if any(crossing(ga, gb, (ax, ay), (bx, by)) for (_, ax, ay), (_, bx, by) in moves):
+                    ti["gates"].append((round(t, 2), gi))
+        if self.keep_frames:
+            self.frames.append({"t": round(t, 2), "v": row})
+        boxes = np.array([tr.box for tr in live]).reshape(-1, 4)
+        for zi, (_, poly) in enumerate(self.zones):
+            in_zone = [i for i, tr in enumerate(live) if inside(poly, tr.anchor())]
+            s = self.samples[(win, zi)]
+            s["vehicles"].append(len(in_zone))
+            s["occupancy"].append(self.masks[zi].occupancy(boxes[in_zone]))
+            for i in in_zone:
+                tr = live[i]
+                sp = track_speed(tr.path, tr.box[3] - tr.box[1])
+                if sp is not None:
+                    s["speeds"][tr.id].append(sp)
+        if self.max_windows:  # live: forget old time steps and old vehicles
+            old = win - self.max_windows
+            for key in [k for k in self.samples if k[0] < old]:
+                del self.samples[key]
+            horizon = (old + 1) * setup["window"]
+            self.events = [e for e in self.events if e["t"] >= horizon]
+            for tid in [k for k, v in self.track_info.items() if v["last"] < horizon]:
+                del self.track_info[tid]
+                self.counted.discard(tid)
+        return live
+
+    def trips(self) -> list[dict]:
+        """Vehicles that crossed two different gates: from the first gate to the last."""
+        out = []
+        for tid, ti in self.track_info.items():
+            gates = ti["gates"]
+            if len(gates) >= 2 and gates[0][1] != gates[-1][1]:
+                out.append({"id": tid, "label": det.VEHICLES[ti["label"]], "from": gates[0][1], "to": gates[-1][1],
+                            "t_in": gates[0][0], "t_out": gates[-1][0]})
+        return sorted(out, key=lambda x: x["t_out"])
+
+    def report(self, duration: float, meta: dict | None = None) -> dict:
+        setup, zones, events = self.setup, self.zones, self.events
+        win_s = setup["window"]
+        last_win = max(0, int(np.ceil(duration / win_s)) - 1) if duration > 0 else 0
+        first_win = max(0, last_win - self.max_windows + 1) if self.max_windows else 0
+        refs = []
+        for zi in range(len(zones)):
+            per_track = defaultdict(list)
+            for (wi, z), s in self.samples.items():
+                if z == zi:
+                    for tid, v in s["speeds"].items():
+                        per_track[tid] += v
+            refs.append(reference_speed([float(statistics.median(v)) for v in per_track.values()]))
+        trips = self.trips()
+        windows = []
+        for wi in range(first_win, last_win + 1):
+            start, end = wi * win_s, min(duration, (wi + 1) * win_s)
+            flow = [sum(1 for e in events if e["direction"] == d and start <= e["t"] < end) for d in (0, 1)]
+            zrows = []
+            for zi, (name, _) in enumerate(zones):
+                s = self.samples.get((wi, zi), {"vehicles": [], "occupancy": [], "speeds": {}})
+                veh = float(np.mean(s["vehicles"])) if s["vehicles"] else 0.0
+                occ = float(np.mean(s["occupancy"])) if s["occupancy"] else 0.0
+                per_vehicle = [float(statistics.median(v)) for v in s["speeds"].values()]
+                spd = float(statistics.median(per_vehicle)) if per_vehicle else None
+                zrows.append({"name": name, "vehicles": round(veh, 2), "occupancy": round(occ, 4),
+                              "speed": None if spd is None else round(spd, 2),
+                              "stopped": sum(v < STOPPED_SPEED for v in per_vehicle),
+                              "level": level_for(occ, per_vehicle, refs[zi])})
+            overall = max((z["level"] for z in zrows), key=LEVELS.index, default="free")
+            row = {"start": round(start, 2), "end": round(end, 2), "flow": flow, "zones": zrows, "level": overall}
+            if self.gates:
+                row["trips"] = sum(1 for tp in trips if start <= tp["t_out"] < end)
+            windows.append(row)
+
+        names = setup["line"]["names"]
+        by_class = Counter(e["label"] for e in events)
+        by_dir = [sum(1 for e in events if e["direction"] == d) for d in (0, 1)]
+        peak = max(windows, key=lambda x: sum(x["flow"])) if windows else None
+        span = (duration - first_win * win_s) if self.max_windows else duration
+        minutes = max(span / 60, 1e-9)
+        zone_summary = []
+        for zi, (name, _) in enumerate(zones):
+            rows = [wd["zones"][zi] for wd in windows]
+            speeds = [r["speed"] for r in rows if r["speed"] is not None]
+            share = Counter(r["level"] for r in rows)
+            zone_summary.append({
+                "name": name,
+                "vehicles": round(float(np.mean([r["vehicles"] for r in rows])), 2) if rows else 0,
+                "occupancy": round(float(np.mean([r["occupancy"] for r in rows])), 4) if rows else 0,
+                "speed": round(float(statistics.median(speeds)), 2) if speeds else None,
+                "normal_speed": None if refs[zi] is None else round(refs[zi], 2),
+                "levels": {lv: round(share[lv] / len(rows), 3) for lv in LEVELS} if rows else {},
+                "worst": max((r["level"] for r in rows), key=LEVELS.index, default="free"),
+            })
+
+        result = {
+            "meta": {"width": self.w, "height": self.h, "duration": round(duration, 2), "frames_analysed": self.analysed,
+                     "model": "YOLOX-s (COCO)", "classes": {str(k): v for k, v in det.VEHICLES.items()}, **(meta or {})},
+            "setup": setup,
+            "frames": self.frames,
+            "events": events,
+            "windows": windows,
+            "totals": {"vehicles": len(events), "by_direction": by_dir, "names": names, "by_class": dict(by_class.most_common()),
+                       "per_minute": round(len(events) / minutes, 1), "tracks_seen": len(self.track_info),
+                       "peak": peak and {"start": peak["start"], "end": peak["end"], "count": sum(peak["flow"])}},
+            "zones": zone_summary,
+        }
+        if self.gates:
+            result["junction"] = junction(self.gates, trips, self.track_info)
+        result["summary"] = summarise(result)
+        return result
+
+
+def junction(gates, trips: list[dict], track_info: dict) -> dict:
+    names = [g[0] for g in gates]
+    n = len(names)
+    matrix = [[0] * n for _ in range(n)]
+    by_class = [[Counter() for _ in range(n)] for _ in range(n)]
+    for tp in trips:
+        matrix[tp["from"]][tp["to"]] += 1
+        by_class[tp["from"]][tp["to"]][tp["label"]] += 1
+    crossings = [0] * n
+    one_gate = [0] * n  # crossed one gate only: came in or left while out of view
+    for ti in track_info.values():
+        for _, gi in ti["gates"]:
+            crossings[gi] += 1
+        if len({gi for _, gi in ti["gates"]}) == 1:
+            one_gate[ti["gates"][0][1]] += 1
+    return {"names": names, "matrix": matrix, "trips": trips, "crossings": crossings, "one_gate": one_gate,
+            "by_class": [[dict(c) for c in row] for row in by_class]}
+
+
 def run(path: str, setup: dict, progress=None, cancelled=lambda: False) -> dict:
     started = time.time()
     info = probe(path)
     w, h, src_fps = info["width"], info["height"], info["fps"]
     step = max(1, round(src_fps / setup["fps"]))
-    a, b = to_px([setup["line"]["a"], setup["line"]["b"]], w, h)
-    zones = [(z["name"], to_px(z["points"], w, h)) for z in setup["zones"]]
-    masks = [ZoneMask(p, w, h) for _, p in zones]
-
-    tracker = Tracker()
-    frames, events = [], []
-    counted: set[int] = set()
-    samples = defaultdict(lambda: {"vehicles": [], "occupancy": [], "speeds": defaultdict(list)})  # (window, zone)
-    track_info: dict[int, dict] = {}
-
+    engine = Engine(setup, w, h)
     cap = cv2.VideoCapture(path)
     total = info["frames"] or int(info["duration"] * src_fps) or 1
     i = 0
@@ -175,111 +361,16 @@ def run(path: str, setup: dict, progress=None, cancelled=lambda: False) -> dict:
             ok, frame = cap.read()
             if not ok:
                 break
-            if i % step:
-                i += 1
-                continue
-            t = i / src_fps
-            dets = det.detect(frame, conf=setup["conf"], tiled=setup["tiled"])
-            live = tracker.step(dets, t)
-            win = int(t // setup["window"])
-            row = []
-            for tr in live:
-                x1, y1, x2, y2 = (float(v) for v in tr.box)
-                row.append([tr.id, tr.label, round(x1 / w, 4), round(y1 / h, 4), round(x2 / w, 4), round(y2 / h, 4)])
-                ti = track_info.setdefault(tr.id, {"first": round(t, 2), "labels": Counter()})
-                ti["last"] = round(t, 2)
-                ti["labels"][tr.label] += 1
-                if tr.id not in counted and len(tr.path) >= 2:
-                    # Check every move since the track was confirmed, so a fast vehicle can't skip the line.
-                    for (_, ax, ay), (_, bx, by) in zip(tr.path[-3:-1], tr.path[-2:]):
-                        d = crossing(a, b, (ax, ay), (bx, by))
-                        if d:
-                            counted.add(tr.id)
-                            direction = 0 if d > 0 else 1
-                            events.append({"t": round(t, 2), "id": tr.id, "label": det.VEHICLES[tr.label], "direction": direction,
-                                           "box": [round(x1 / w, 4), round(y1 / h, 4), round(x2 / w, 4), round(y2 / h, 4)]})
-                            ti["direction"] = direction
-                            break
-            frames.append({"t": round(t, 2), "v": row})
-            boxes = np.array([tr.box for tr in live]).reshape(-1, 4)
-            for zi, (name, poly) in enumerate(zones):
-                in_zone = [tr for tr in live if inside(poly, tr.anchor())]
-                s = samples[(win, zi)]
-                s["vehicles"].append(len(in_zone))
-                s["occupancy"].append(masks[zi].occupancy(boxes[[live.index(tr) for tr in in_zone]] if in_zone else boxes[:0]))
-                for tr in in_zone:
-                    sp = track_speed(tr.path, tr.box[3] - tr.box[1])
-                    if sp is not None:
-                        s["speeds"][tr.id].append(sp)
-            if progress and len(frames) % 5 == 0:
-                progress(min(0.99, i / total))
+            if i % step == 0:
+                engine.feed(frame, i / src_fps)
+                if progress and engine.analysed % 5 == 0:
+                    progress(min(0.99, i / total))
             i += 1
     finally:
         cap.release()
-
     duration = info["duration"] or (i / src_fps)
-    names = setup["line"]["names"]
-    n_win = max(1, int(np.ceil(duration / setup["window"])))
-    refs = []
-    for zi in range(len(zones)):
-        per_track = defaultdict(list)
-        for (wi, z), s in samples.items():
-            if z == zi:
-                for tid, v in s["speeds"].items():
-                    per_track[tid] += v
-        refs.append(reference_speed([float(statistics.median(v)) for v in per_track.values()]))
-    windows = []
-    for wi in range(n_win):
-        start, end = wi * setup["window"], min(duration, (wi + 1) * setup["window"])
-        flow = [sum(1 for e in events if e["direction"] == d and start <= e["t"] < end) for d in (0, 1)]
-        zrows = []
-        for zi, (name, _) in enumerate(zones):
-            s = samples.get((wi, zi), {"vehicles": [], "occupancy": [], "speeds": {}})
-            veh = float(np.mean(s["vehicles"])) if s["vehicles"] else 0.0
-            occ = float(np.mean(s["occupancy"])) if s["occupancy"] else 0.0
-            per_vehicle = [float(statistics.median(v)) for v in s["speeds"].values()]
-            spd = float(statistics.median(per_vehicle)) if per_vehicle else None
-            zrows.append({"name": name, "vehicles": round(veh, 2), "occupancy": round(occ, 4),
-                          "speed": None if spd is None else round(spd, 2),
-                          "stopped": sum(v < STOPPED_SPEED for v in per_vehicle),
-                          "level": level_for(occ, per_vehicle, refs[zi])})
-        overall = max((z["level"] for z in zrows), key=LEVELS.index, default="free")
-        windows.append({"start": round(start, 2), "end": round(end, 2), "flow": flow, "zones": zrows, "level": overall})
-
-    by_class = Counter(e["label"] for e in events)
-    by_dir = [sum(1 for e in events if e["direction"] == d) for d in (0, 1)]
-    peak = max(windows, key=lambda x: sum(x["flow"])) if windows else None
-    minutes = max(duration / 60, 1e-9)
-    zone_summary = []
-    for zi, (name, _) in enumerate(zones):
-        rows = [wd["zones"][zi] for wd in windows]
-        speeds = [r["speed"] for r in rows if r["speed"] is not None]
-        share = Counter(r["level"] for r in rows)
-        zone_summary.append({
-            "name": name,
-            "vehicles": round(float(np.mean([r["vehicles"] for r in rows])), 2) if rows else 0,
-            "occupancy": round(float(np.mean([r["occupancy"] for r in rows])), 4) if rows else 0,
-            "speed": round(float(statistics.median(speeds)), 2) if speeds else None,
-            "normal_speed": None if refs[zi] is None else round(refs[zi], 2),
-            "levels": {lv: round(share[lv] / len(rows), 3) for lv in LEVELS} if rows else {},
-            "worst": max((r["level"] for r in rows), key=LEVELS.index, default="free"),
-        })
-
-    result = {
-        "meta": {"width": w, "height": h, "fps": src_fps, "duration": round(duration, 2), "sample_fps": round(src_fps / step, 2),
-                 "frames_analysed": len(frames), "seconds": round(time.time() - started, 1), "model": "YOLOX-s (COCO)",
-                 "classes": {str(k): v for k, v in det.VEHICLES.items()}},
-        "setup": setup,
-        "frames": frames,
-        "events": events,
-        "windows": windows,
-        "totals": {"vehicles": len(events), "by_direction": by_dir, "names": names, "by_class": dict(by_class.most_common()),
-                   "per_minute": round(len(events) / minutes, 1), "tracks_seen": len(track_info),
-                   "peak": peak and {"start": peak["start"], "end": peak["end"], "count": sum(peak["flow"])}},
-        "zones": zone_summary,
-    }
-    result["summary"] = summarise(result)
-    return result
+    return engine.report(duration, {"fps": src_fps, "sample_fps": round(src_fps / step, 2),
+                                    "seconds": round(time.time() - started, 1)})
 
 
 def _clock(s: float) -> str:
@@ -301,6 +392,17 @@ def summarise(r: dict) -> list[str]:
             out.append(f"Busiest stretch: {_clock(t['peak']['start'])}–{_clock(t['peak']['end'])}, {t['peak']['count']} vehicles.")
     else:
         out.append("No vehicles crossed the counting line.")
+    j = r.get("junction")
+    if j:
+        n = len(j["trips"])
+        if n:
+            flows = sorted(((j["matrix"][a][b], a, b) for a in range(len(j["names"])) for b in range(len(j["names"])) if a != b),
+                           reverse=True)
+            top = flows[0]
+            out.append(f"{n} vehicles went through the junction. The busiest movement was {j['names'][top[1]]} to "
+                       f"{j['names'][top[2]]}, with {top[0]}.")
+        else:
+            out.append("No vehicle was seen crossing two different gates.")
     for z in r["zones"]:
         worst = LEVEL_TEXT[z["worst"]].lower()
         free = z["levels"].get("free", 0)

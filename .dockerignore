@@ -7,3 +7,5 @@ data
 tests
 samples
 models/*.onnx
+evals/*/slit.jpg
+precomputed

@@ -206,6 +206,43 @@ dialog::backdrop { background: rgba(28, 37, 48, .5); }
 dialog h2 { margin-bottom: 8px; }
 dialog form { margin-top: 18px; text-align: right; }
 
+/* Live camera */
+.live-open { margin-top: 18px; }
+.live-form { margin-top: 18px; text-align: left; display: grid; gap: 8px; }
+.live-form label { font-weight: 600; }
+.live-row { display: flex; gap: 8px; }
+.live-row input { flex: 1; min-width: 0; border: 1.5px solid var(--rule); border-radius: 8px; padding: 8px 12px; min-height: 42px; font-family: ui-monospace, Consolas, monospace; font-size: 14px; }
+.live-row input:focus { border-color: var(--sign); outline: none; }
+.live-row input:disabled { background: #F3F5F6; }
+.live-form .meta { margin: 0; }
+.screen img { display: block; width: 100%; height: auto; background: #111; min-height: 120px; }
+.live-pill { position: absolute; top: 12px; left: 12px; background: rgba(28,37,48,.85); color: #fff; font: 600 13px var(--din); padding: 4px 10px 4px 22px; border-radius: 99px; }
+.live-pill::before { content: ""; position: absolute; left: 9px; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: #9AA4AD; }
+.live-pill.on::before { background: #E5484D; animation: pulse 1.6s ease-in-out infinite; }
+.live-pill.warn::before { background: var(--moderate); }
+@keyframes pulse { 50% { opacity: .35; } }
+.live-source { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #CFD6DC; font-size: 13px; }
+.btn.stop { background: #E5484D; color: #fff; min-height: 36px; padding: 6px 14px; }
+.btn.stop:hover { background: #C93A3F; }
+.btn.stop:disabled { background: #6B7580; }
+#v-live .block + .block { margin-top: 0; }
+
+/* Junction gates */
+#draw .gate { stroke: var(--sign); stroke-width: 5; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+#draw .gate-shadow { stroke: #fff; stroke-width: 9; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+#draw .gate-label { font: 700 14px var(--din); fill: #fff; paint-order: stroke; stroke: var(--sign); stroke-width: 4px; text-anchor: middle; pointer-events: none; }
+#draw .ghandle { fill: #fff; stroke: var(--sign); stroke-width: 3; vector-effect: non-scaling-stroke; cursor: grab; }
+.gates .swatch { background: var(--sign); height: 6px; border-radius: 3px; }
+.od { border-collapse: separate; border-spacing: 4px; font-size: 14px; }
+.od th { font-weight: 600; color: var(--muted); text-align: left; padding: 4px 8px; }
+.od thead th { text-align: center; }
+.od td { text-align: center; padding: 10px 12px; border-radius: 6px; font: 600 18px var(--din); font-variant-numeric: tabular-nums; min-width: 64px; background: #F1F4F6; }
+.od td.same { color: #B5BEC6; background: transparent; font-weight: 400; }
+.od td.hot { color: #fff; }
+.od .corner { font-weight: 400; font-size: 12px; }
+.od-wrap { overflow-x: auto; }
+.od-note { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+
 @media (max-width: 1100px) {
   .setup, .watch { grid-template-columns: 1fr; }
   .panel { position: static; }

@@ -1,0 +1,27 @@
+{
+ "video": "Pexels 4261446, 'A Double Lane Highway For Road Travelers', 1280x720, 25 fps, 30.6 s",
+ "fps": 5,
+ "seconds": 146.6,
+ "truth": 11,
+ "counted": 11,
+ "matched": 11,
+ "extra": 0,
+ "missed": 0,
+ "precision": 1.0,
+ "recall": 1.0,
+ "count_error": 0,
+ "type_agreement": 1.0,
+ "by_direction": [
+  {
+   "truth": 7,
+   "counted": 7
+  },
+  {
+   "truth": 4,
+   "counted": 4
+  }
+ ],
+ "missed_times": [],
+ "extra_times": [],
+ "type_mismatches": []
+}

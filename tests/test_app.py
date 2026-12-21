@@ -310,3 +310,173 @@ def test_cleanup_removes_old_uploads(client, tmp_path):
     assert jobs.cleanup(time.time()) == 0
     assert jobs.cleanup(time.time() + jobs.VIDEO_TTL + 10) == 1
     assert jobs.video_path(vid) is None and jobs.video_path("sample") is not None
+
+
+# ---------- junction gates ----------
+
+def make_route_video(path, routes, seconds=8):
+    """routes: (start second, [(x, y), ...] waypoints in pixels, px per frame). A 24×20 block follows each route."""
+    out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (W, H))
+    paths = []
+    for start, pts, sp in routes:
+        trail = []
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+            n = max(1, int(np.hypot(x1 - x0, y1 - y0) / sp))
+            trail += [(x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n) for k in range(n)]
+        paths.append((int(start * FPS), trail))
+    for i in range(int(seconds * FPS)):
+        f = np.full((H, W, 3), 90, np.uint8)
+        for s0, trail in paths:
+            k = i - s0
+            if 0 <= k < len(trail):
+                x, y = trail[k]
+                cv2.rectangle(f, (int(x) - 12, int(y) - 10), (int(x) + 12, int(y) + 10), (255, 255, 255), -1)
+        out.write(f)
+    out.release()
+    return path
+
+
+JUNCTION = {
+    "line": {"a": [0.0, 0.5], "b": [0.3, 0.5]},
+    "zones": [],
+    "gates": [{"name": "North", "a": [0.3, 0.2], "b": [0.7, 0.2]},
+              {"name": "East", "a": [0.8, 0.3], "b": [0.8, 0.7]},
+              {"name": "South", "a": [0.3, 0.8], "b": [0.7, 0.8]}],
+    "fps": 5, "window": 5,
+}
+
+
+def test_junction_turning_counts(tmp_path, fake):
+    video = make_route_video(tmp_path / "junction.mp4", [
+        (0.0, [(160, 0), (160, 120), (320, 120)], 8),  # north, then turns east
+        (1.0, [(150, 0), (150, 240)], 8),               # north, straight on to south
+        (4.5, [(320, 110), (170, 110), (170, 240)], 8),  # east, then turns south
+        (6.0, [(110, 240), (110, 150)], 8),             # from the south, still inside the junction at the end
+    ], seconds=10)
+    r = analyze.run(str(video), analyze.clean_setup(JUNCTION))
+    j = r["junction"]
+    assert j["names"] == ["North", "East", "South"]
+    assert j["matrix"] == [[0, 1, 1], [0, 0, 1], [0, 0, 0]]
+    assert len(j["trips"]) == 3 and j["one_gate"][2] == 1
+    assert sum(w["trips"] for w in r["windows"]) == 3
+    assert any("busiest movement" in s for s in r["summary"])
+
+
+def test_gate_rules():
+    assert analyze.clean_setup({})["gates"] == []
+    with pytest.raises(ValueError, match="two gates"):
+        analyze.clean_setup({"gates": [{"a": [0, 0], "b": [0.5, 0]}]})
+    with pytest.raises(ValueError, match="short"):
+        analyze.clean_setup({"gates": [{"a": [0, 0], "b": [0.01, 0]}, {"a": [0, 1], "b": [1, 1]}]})
+    s = analyze.clean_setup({"gates": [{"a": [0, 0], "b": [0.5, 0]}, {"name": " ", "a": [0, 1], "b": [1, 1]}]})
+    assert [g["name"] for g in s["gates"]] == ["Arm 1", "Arm 2"]
+
+
+def test_engine_forgets_old_time_steps(video, fake):
+    s = analyze.clean_setup(SETUP)
+    cap = cv2.VideoCapture(str(video))
+    eng = analyze.Engine(s, W, H, keep_frames=False, max_windows=1)
+    i = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if i % 2 == 0:
+            eng.feed(frame, i / FPS)
+        i += 1
+    rep = eng.report(i / FPS)
+    assert len(rep["windows"]) == 1 and rep["windows"][0]["start"] == 5
+    assert rep["frames"] == []
+    assert all(e["t"] >= 5 for e in rep["events"])
+
+
+# ---------- live cameras ----------
+
+def test_stream_address_rules(monkeypatch):
+    from app import live
+    monkeypatch.delenv("LIVE_STREAMS", raising=False)
+    assert live.check_url("sample") == "sample"
+    with pytest.raises(live.StreamProblem, match="turned off"):
+        live.check_url("rtsp://camera.example.com/stream")
+    monkeypatch.setenv("LIVE_STREAMS", "1")
+    monkeypatch.delenv("ALLOW_PRIVATE_STREAMS", raising=False)
+    for bad in ("file:///etc/passwd", "ftp://x.example.com/a", "rtsp://", "javascript:alert(1)"):
+        with pytest.raises(live.StreamProblem):
+            live.check_url(bad)
+    for private in ("rtsp://127.0.0.1/cam", "http://192.168.1.20/video", "http://169.254.169.254/latest", "rtsp://[::1]/x"):
+        with pytest.raises(live.StreamProblem, match="private"):
+            live.check_url(private)
+    monkeypatch.setenv("ALLOW_PRIVATE_STREAMS", "1")
+    assert live.check_url("rtsp://192.168.1.20/cam") == "rtsp://192.168.1.20/cam"
+
+
+def test_masked_hides_passwords():
+    from app import live
+    assert live.masked("rtsp://admin:secret@cam.example.com:554/live?token=abc") == "rtsp://admin:•••@cam.example.com:554/live"
+    assert "secret" not in live.masked("rtsp://u:secret@h/x")
+
+
+def test_live_sample_counts_in_real_time(client, monkeypatch):
+    from app import live
+    monkeypatch.setattr(live, "registry", live.Registry())
+    r = client.post("/api/live", json={"url": "sample"})
+    assert r.status_code == 200
+    mid = r.json()["monitor"]["id"]
+    assert client.get(f"/api/live/{mid}/first.jpg").headers["content-type"] == "image/jpeg"
+    assert client.post(f"/api/live/{mid}/start", json={**SETUP, "window": 5}).status_code == 200
+    assert client.post(f"/api/live/{mid}/start", json=SETUP).status_code == 409  # already running
+    time.sleep(4.5)
+    v = client.get(f"/api/live/{mid}").json()
+    assert v["status"] == "live" and v["report"]["totals"]["vehicles"] >= 1
+    assert v["report"]["frames"] if "frames" in v["report"] else True
+    assert client.get(f"/api/live/{mid}/frame.jpg").headers["cache-control"] == "no-store"
+    assert client.post(f"/api/live/{mid}/stop").json()["status"] == "stopped"
+
+
+def test_live_refused_when_off(client, monkeypatch):
+    monkeypatch.delenv("LIVE_STREAMS", raising=False)
+    r = client.post("/api/live", json={"url": "rtsp://camera.example.com/x"})
+    assert r.status_code == 422 and "turned off" in r.json()["detail"]
+    assert client.get("/api/live/nope").status_code == 404
+
+
+def test_live_stops_when_nobody_watches(client, monkeypatch):
+    from app import live
+    monkeypatch.setattr(live, "registry", live.Registry())
+    monkeypatch.setattr(live, "IDLE_SECONDS", 1.0)
+    mid = client.post("/api/live", json={"url": "sample"}).json()["monitor"]["id"]
+    client.post(f"/api/live/{mid}/start", json=SETUP)
+    time.sleep(2.5)
+    m = live.registry.get(mid)
+    assert m.status == "stopped" and "nobody" in m.error
+
+
+# ---------- accuracy evaluation ----------
+
+def test_match_scores_counts_against_a_hand_count():
+    from app.evaluate import match
+    truth = [{"t": 1.0, "direction": 0, "label": "car"}, {"t": 2.0, "direction": 1, "label": "truck"},
+             {"t": 5.0, "direction": 0, "label": "car"}]
+    found = [{"t": 1.3, "direction": 0, "label": "car"}, {"t": 2.2, "direction": 1, "label": "car"},
+             {"t": 5.1, "direction": 1, "label": "car"},  # right time, wrong direction: doesn't count
+             {"t": 9.0, "direction": 0, "label": "car"}]
+    s = match(found, truth)
+    assert (s["matched"], s["extra"], s["missed"]) == (2, 2, 1)
+    assert s["precision"] == 0.5 and s["recall"] == pytest.approx(0.667, abs=0.001)
+    assert s["missed_times"] == [5.0] and s["extra_times"] == [5.1, 9.0]
+    assert s["type_agreement"] == 0.5 and s["type_mismatches"][0]["truth"] == "truck"
+    assert match([], [])["recall"] == 1.0
+
+
+def test_slit_scan_and_score_cli(video, fake, tmp_path):
+    import json as _json
+    from app import evaluate
+    (tmp_path / "setup.json").write_text(_json.dumps(SETUP))
+    info = evaluate.slit_scan(str(video), analyze.clean_setup(SETUP), str(tmp_path / "slit.jpg"))
+    img = cv2.imread(str(tmp_path / "slit.jpg"))
+    assert info["frames"] == 60 and img.shape[0] >= 60
+    r = analyze.run(str(video), analyze.clean_setup(SETUP))
+    truth = {"crossings": [{"t": e["t"], "direction": e["direction"], "label": e["label"]} for e in r["events"]]}
+    (tmp_path / "truth.json").write_text(_json.dumps(truth))
+    evaluate.main(["score", str(video), str(tmp_path / "setup.json"), str(tmp_path / "truth.json"), "--json", str(tmp_path / "s.json")])
+    assert _json.loads((tmp_path / "s.json").read_text())["recall"] == 1.0
