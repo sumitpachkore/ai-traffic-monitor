@@ -83,6 +83,17 @@ carriageway) gave 7 trips one way and 4 the other, matching the line.
 This is light daytime traffic. It is not a benchmark: busy junctions, two-wheelers, night and rain will do worse, and
 need their own hand-counted clips before any number is claimed for them.
 
+**Indian traffic, not yet scored.** I tried two steady Pexels clips of a junction on JM Road, Pune
+([19532260](https://www.pexels.com/video/jungli-maharaj-road-jm-road-pune-19532260/),
+[19532265](https://www.pexels.com/video/jungli-maharaj-road-jm-road-pune-19532265/)). Both are filmed from the
+pavement, at head height. When the signal changes, two-wheelers and auto-rickshaws pass a metre from the lens and hide
+each other completely, so neither a slit-scan nor frame-by-frame viewing gives a hand count I'd stand behind, and I
+haven't published one. What I could check: in the light first 20 seconds of 19532260, the app counted the six cars and
+the motorbike on the near road and got their direction right, but labelled the auto-rickshaw as a truck. Over that whole
+clip it reported 19 motorbikes, 14 cars, 5 trucks and 1 bicycle, and the "trucks" are mostly auto-rickshaws and goods
+tempos. Scoring Indian traffic properly needs footage from a raised camera (a pole or a footbridge), like a real traffic
+camera, and fine-tuning the detector so auto-rickshaws get a class of their own.
+
 ## Limits
 
 - The camera must stay still. Drones, dashcams and panning cameras break counting lines, zones and gates.
