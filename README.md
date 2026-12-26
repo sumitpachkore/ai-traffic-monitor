@@ -3,6 +3,10 @@
 [![tests](https://github.com/sumitpachkore/ai-traffic-monitor/actions/workflows/tests.yml/badge.svg)](https://github.com/sumitpachkore/ai-traffic-monitor/actions/workflows/tests.yml)
 [![accuracy](https://github.com/sumitpachkore/ai-traffic-monitor/actions/workflows/accuracy.yml/badge.svg)](https://github.com/sumitpachkore/ai-traffic-monitor/actions/workflows/accuracy.yml)
 
+[![Watch the 42-second demo](docs/demo.jpg)](https://black-signal-portfolio.vercel.app/work/traffic-monitoring-demo.mp4)
+
+**[Watch the 42-second demo](https://black-signal-portfolio.vercel.app/work/traffic-monitoring-demo.mp4)** (no sound, captions on screen). It analyses a 30-second motorway clip and counts 11 vehicles, the same as a count by hand. The analysis is sped up. [Case study](https://black-signal-portfolio.vercel.app/work/traffic-monitoring)
+
 Point it at a recorded clip or a live camera stream from a fixed traffic camera, draw a counting line, the stretches of
 road you care about and (optionally) a gate on each arm of a junction, and get:
 
